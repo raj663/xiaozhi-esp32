@@ -37,14 +37,14 @@ private:
     Display* display_ = nullptr;
 
     static esp_err_t sh1106_send_init_cmds(esp_lcd_panel_io_handle_t io, bool mirror_x, bool mirror_y, bool invert) {
-        uint8_t clk = 0x80;
-        uint8_t mux = 0x3F;
-        uint8_t off = 0x00;
-        uint8_t dcdc = 0x8B;
-        uint8_t com = 0x12;
-        uint8_t contrast = 0x9F;
-        uint8_t col_low = static_cast<uint8_t>(0x00 | (SH1106_X_OFFSET & 0x0F));
-        uint8_t col_high = static_cast<uint8_t>(0x10 | ((SH1106_X_OFFSET >> 4) & 0x0F));
+        const uint8_t clk = 0x80;
+        const uint8_t mux = 0x3F;
+        const uint8_t off = 0x00;
+        const uint8_t dcdc = 0x8B;       // SH1106 internal DC-DC charge pump ON
+        const uint8_t com = 0x12;
+        const uint8_t contrast = 0x9F;
+        const uint8_t col_low = static_cast<uint8_t>(0x00 | (SH1106_X_OFFSET & 0x0F));
+        const uint8_t col_high = static_cast<uint8_t>(0x10 | ((SH1106_X_OFFSET >> 4) & 0x0F));
 
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xAE, nullptr, 0), TAG, "cmd 0xAE failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xD5, &clk, 1), TAG, "cmd 0xD5 failed");
@@ -52,15 +52,30 @@ private:
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xD3, &off, 1), TAG, "cmd 0xD3 failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0x40, nullptr, 0), TAG, "cmd 0x40 failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xAD, &dcdc, 1), TAG, "cmd 0xAD failed");
-        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, mirror_x ? 0xA0 : 0xA1, nullptr, 0), TAG, "mirror_x failed");
-        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, mirror_y ? 0xC0 : 0xC8, nullptr, 0), TAG, "mirror_y failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, mirror_x ? 0xA1 : 0xA0, nullptr, 0), TAG, "mirror_x failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, mirror_y ? 0xC8 : 0xC0, nullptr, 0), TAG, "mirror_y failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xDA, &com, 1), TAG, "cmd 0xDA failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0x81, &contrast, 1), TAG, "contrast failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xB0, nullptr, 0), TAG, "page 0 failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, col_low, nullptr, 0), TAG, "col_low failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, col_high, nullptr, 0), TAG, "col_high failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, invert ? 0xA7 : 0xA6, nullptr, 0), TAG, "invert failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xAF, nullptr, 0), TAG, "cmd 0xAF failed");
         return ESP_OK;
+    }
+
+    static void sh1106_clear_gram(esp_lcd_panel_io_handle_t io) {
+        uint8_t zero_page[128] = {0};
+        const uint8_t col_low = static_cast<uint8_t>(0x00 | (SH1106_X_OFFSET & 0x0F));
+        const uint8_t col_high = static_cast<uint8_t>(0x10 | ((SH1106_X_OFFSET >> 4) & 0x0F));
+
+        for (uint8_t page = 0; page < 8; page++) {
+            uint8_t page_cmd = static_cast<uint8_t>(0xB0 | page);
+            esp_lcd_panel_io_tx_param(io, page_cmd, nullptr, 0);
+            esp_lcd_panel_io_tx_param(io, col_low, nullptr, 0);
+            esp_lcd_panel_io_tx_param(io, col_high, nullptr, 0);
+            esp_lcd_panel_io_tx_color(io, -1, zero_page, sizeof(zero_page));
+        }
     }
 
     void InitializeDisplayI2c() {
@@ -110,13 +125,14 @@ private:
             return;
         }
         ESP_ERROR_CHECK(esp_lcd_panel_set_gap(panel_, SH1106_X_OFFSET, 0));
-        ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
         if (sh1106_send_init_cmds(panel_io_, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, false) != ESP_OK) {
             ESP_LOGE(TAG, "Failed to send SH1106 init commands");
             display_ = new NoDisplay();
             return;
         }
+        sh1106_clear_gram(panel_io_);
+        ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
 #else
@@ -175,4 +191,5 @@ public:
 };
 
 DECLARE_BOARD(CompactWifiBoard);
+
 

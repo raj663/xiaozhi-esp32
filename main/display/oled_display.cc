@@ -5,6 +5,7 @@
 #include "settings.h"
 
 #include <algorithm>
+#include <cstring>
 #include <string>
 
 #include <esp_err.h>
@@ -15,16 +16,100 @@
 
 #define TAG "OledDisplay"
 
+#ifndef SH1106_X_OFFSET
+#define SH1106_X_OFFSET 2
+#endif
+
 LV_FONT_DECLARE(BUILTIN_TEXT_FONT);
 LV_FONT_DECLARE(BUILTIN_ICON_FONT);
 LV_FONT_DECLARE(font_material_symbols_30_1);
 LV_FONT_DECLARE(font_noto_emoji_30_1);
+
+namespace {
+
+struct Sh1106FlushCtx {
+    esp_lcd_panel_io_handle_t io = nullptr;
+    int x_offset = SH1106_X_OFFSET;
+    int width = 128;
+    int height = 64;
+};
+
+static Sh1106FlushCtx g_sh1106_ctx;
+
+static void sh1106_write_page(esp_lcd_panel_io_handle_t io, int page, int col_start,
+                              const uint8_t* data, size_t len) {
+    if (io == nullptr || data == nullptr || len == 0) {
+        return;
+    }
+    const int col = col_start + g_sh1106_ctx.x_offset;
+    const uint8_t page_cmd = static_cast<uint8_t>(0xB0 | (page & 0x07));
+    const uint8_t col_low = static_cast<uint8_t>(0x00 | (col & 0x0F));
+    const uint8_t col_high = static_cast<uint8_t>(0x10 | ((col >> 4) & 0x0F));
+
+    esp_lcd_panel_io_tx_param(io, page_cmd, nullptr, 0);
+    esp_lcd_panel_io_tx_param(io, col_low, nullptr, 0);
+    esp_lcd_panel_io_tx_param(io, col_high, nullptr, 0);
+    esp_lcd_panel_io_tx_color(io, -1, data, len);
+}
+
+// Note: In LVGL v9 + esp_lvgl_port monochrome (I1) mode, px_map may include an
+// 8-byte palette header depending on the installed esp_lvgl_port version.
+// Keep this callback disabled unless verified against your esp_lvgl_port version,
+// otherwise use the SSD1306 panel_ path below to avoid stripe/palette artifacts.
+#if defined(OLED_SH1106_DIRECT_FLUSH) && OLED_SH1106_DIRECT_FLUSH
+static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
+    if (area == nullptr || px_map == nullptr || g_sh1106_ctx.io == nullptr) {
+        if (disp != nullptr) {
+            lv_display_flush_ready(disp);
+        }
+        return;
+    }
+
+    const int x1 = std::max(0, static_cast<int>(area->x1));
+    const int y1 = std::max(0, static_cast<int>(area->y1));
+    const int x2 = std::min(g_sh1106_ctx.width - 1, static_cast<int>(area->x2));
+    const int y2 = std::min(g_sh1106_ctx.height - 1, static_cast<int>(area->y2));
+
+    if (x1 > x2 || y1 > y2) {
+        lv_display_flush_ready(disp);
+        return;
+    }
+
+    const int area_w = x2 - x1 + 1;
+    const int page_start = y1 / 8;
+    const int page_end = y2 / 8;
+
+    // Skip 8-byte I1 palette header if present in your esp_lvgl_port build.
+    const uint8_t* src = px_map + 8;
+    const int row_stride = (area_w + 7) / 8;
+
+    for (int page = page_start; page <= page_end; page++) {
+        uint8_t page_buf[128] = {0};
+        const int write_w = std::min(area_w, 128);
+        const int row_idx = page - page_start;
+        if (row_idx < (y2 - y1 + 1)) {
+            const uint8_t* row_ptr = src + row_idx * row_stride;
+            std::memcpy(page_buf, row_ptr, std::min<size_t>(row_stride, sizeof(page_buf)));
+        }
+        sh1106_write_page(g_sh1106_ctx.io, page, x1, page_buf, write_w);
+    }
+
+    lv_display_flush_ready(disp);
+}
+#endif
+
+}  // namespace
 
 OledDisplay::OledDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel,
                          int width, int height, bool mirror_x, bool mirror_y)
     : panel_io_(panel_io), panel_(panel) {
     width_ = width;
     height_ = height;
+
+    g_sh1106_ctx.io = panel_io_;
+    g_sh1106_ctx.x_offset = SH1106_X_OFFSET;
+    g_sh1106_ctx.width = width_;
+    g_sh1106_ctx.height = height_;
 
     auto text_font = std::make_shared<LvglBuiltInFont>(&BUILTIN_TEXT_FONT);
     auto icon_font = std::make_shared<LvglBuiltInFont>(&BUILTIN_ICON_FONT);
@@ -83,18 +168,18 @@ OledDisplay::OledDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handl
         return;
     }
 
-    // Note: SetupUI() should be called by Application::Initialize(), not in constructor
-    // to ensure lvgl objects are created after the display is fully initialized.
+#if defined(OLED_SH1106_DIRECT_FLUSH) && OLED_SH1106_DIRECT_FLUSH
+    lv_display_set_flush_cb(display_, sh1106_lvgl_flush_cb);
+#endif
 }
 
 void OledDisplay::SetupUI() {
-    // Prevent duplicate calls - if already called, return early
     if (setup_ui_called_) {
         ESP_LOGW(TAG, "SetupUI() called multiple times, skipping duplicate call");
         return;
     }
 
-    Display::SetupUI();  // Mark SetupUI as called
+    Display::SetupUI();
     if (height_ == 64) {
         SetupUI_128x64();
     } else {
@@ -152,7 +237,6 @@ void OledDisplay::SetChatMessage(const char* role, const char* content) {
         return;
     }
 
-    // Replace all newlines with spaces
     std::string content_str = content;
     std::replace(content_str.begin(), content_str.end(), '\n', ' ');
 
@@ -174,7 +258,6 @@ void OledDisplay::RemoveChatMessage(const char* role, const char* content) {
     if (chat_message_label_ == nullptr || content == nullptr) {
         return;
     }
-    // OLED has one text slot and does not distinguish message roles.
     std::string content_str = content;
     std::replace(content_str.begin(), content_str.end(), '\n', ' ');
     if (content_str != lv_label_get_text(chat_message_label_)) {
@@ -199,7 +282,6 @@ void OledDisplay::SetupUI_128x64() {
     lv_obj_set_style_text_font(screen, text_font, 0);
     lv_obj_set_style_text_color(screen, lv_color_black(), 0);
 
-    /* Container */
     container_ = lv_obj_create(screen);
     lv_obj_set_size(container_, LV_HOR_RES, LV_VER_RES);
     lv_obj_set_flex_flow(container_, LV_FLEX_FLOW_COLUMN);
@@ -207,7 +289,6 @@ void OledDisplay::SetupUI_128x64() {
     lv_obj_set_style_border_width(container_, 0, 0);
     lv_obj_set_style_pad_row(container_, 0, 0);
 
-    /* Layer 1: Top bar - for status icons */
     top_bar_ = lv_obj_create(container_);
     lv_obj_set_size(top_bar_, LV_HOR_RES, 16);
     lv_obj_set_style_radius(top_bar_, 0, 0);
@@ -240,16 +321,15 @@ void OledDisplay::SetupUI_128x64() {
     lv_label_set_text(battery_label_, "");
     lv_obj_set_style_text_font(battery_label_, icon_font, 0);
 
-    /* Layer 2: Status bar - for center text labels */
     status_bar_ = lv_obj_create(screen);
     lv_obj_set_size(status_bar_, LV_HOR_RES, 16);
     lv_obj_set_style_radius(status_bar_, 0, 0);
-    lv_obj_set_style_bg_opa(status_bar_, LV_OPA_TRANSP, 0);  // Transparent background
+    lv_obj_set_style_bg_opa(status_bar_, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(status_bar_, 0, 0);
     lv_obj_set_style_pad_all(status_bar_, 0, 0);
     lv_obj_set_scrollbar_mode(status_bar_, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_style_layout(status_bar_, LV_LAYOUT_NONE, 0);  // Use absolute positioning
-    lv_obj_align(status_bar_, LV_ALIGN_TOP_MID, 0, 0);        // Overlap with top_bar_
+    lv_obj_set_style_layout(status_bar_, LV_LAYOUT_NONE, 0);
+    lv_obj_align(status_bar_, LV_ALIGN_TOP_MID, 0, 0);
 
     notification_label_ = lv_label_create(status_bar_);
     lv_obj_set_width(notification_label_, LV_HOR_RES);
@@ -265,7 +345,6 @@ void OledDisplay::SetupUI_128x64() {
     lv_label_set_text(status_label_, Lang::Strings::INITIALIZING);
     lv_obj_align(status_label_, LV_ALIGN_CENTER, 0, 0);
 
-    /* Content */
     content_ = lv_obj_create(container_);
     lv_obj_set_scrollbar_mode(content_, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_style_radius(content_, 0, 0);
@@ -300,7 +379,6 @@ void OledDisplay::SetupUI_128x64() {
     lv_obj_set_width(chat_message_label_, width_ - 32);
     lv_obj_set_style_pad_top(chat_message_label_, 14, 0);
 
-    // Start scrolling subtitle after a delay
     static lv_anim_t a;
     lv_anim_init(&a);
     lv_anim_set_delay(&a, 1000);
@@ -333,7 +411,6 @@ void OledDisplay::SetupUI_128x32() {
     auto screen = lv_screen_active();
     lv_obj_set_style_text_font(screen, text_font, 0);
 
-    /* Container */
     container_ = lv_obj_create(screen);
     lv_obj_set_size(container_, LV_HOR_RES, LV_VER_RES);
     lv_obj_set_flex_flow(container_, LV_FLEX_FLOW_ROW);
@@ -341,7 +418,6 @@ void OledDisplay::SetupUI_128x32() {
     lv_obj_set_style_border_width(container_, 0, 0);
     lv_obj_set_style_pad_column(container_, 0, 0);
 
-    /* Emotion label on the left side */
     content_ = lv_obj_create(container_);
     lv_obj_set_size(content_, 32, 32);
     lv_obj_set_style_pad_all(content_, 0, 0);
@@ -353,7 +429,6 @@ void OledDisplay::SetupUI_128x32() {
     lv_label_set_text(emotion_label_, MATERIAL_SYMBOLS_ROBOT_2);
     lv_obj_center(emotion_label_);
 
-    /* Right side */
     side_bar_ = lv_obj_create(container_);
     lv_obj_set_size(side_bar_, width_ - 32, 32);
     lv_obj_set_flex_flow(side_bar_, LV_FLEX_FLOW_COLUMN);
@@ -362,7 +437,6 @@ void OledDisplay::SetupUI_128x32() {
     lv_obj_set_style_radius(side_bar_, 0, 0);
     lv_obj_set_style_pad_row(side_bar_, 0, 0);
 
-    /* Status bar */
     status_bar_ = lv_obj_create(side_bar_);
     lv_obj_set_size(status_bar_, width_ - 32, 16);
     lv_obj_set_style_radius(status_bar_, 0, 0);
@@ -400,7 +474,6 @@ void OledDisplay::SetupUI_128x32() {
     lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_label_set_text(chat_message_label_, "");
 
-    // Start scrolling subtitle after a delay
     static lv_anim_t a;
     lv_anim_init(&a);
     lv_anim_set_delay(&a, 1000);
@@ -427,8 +500,6 @@ bool OledDisplay::SetEmotion(const char* emotion) {
         lv_label_set_text(emotion_label_, utf8);
         return true;
     }
-    // Neither font has a glyph for this name, so what is shown is the neutral placeholder and
-    // not the emotion that was asked for.
     lv_obj_set_style_text_font(emotion_label_, lvgl_theme->emoji_font()->font(), 0);
     lv_label_set_text(emotion_label_, NOTO_EMOJI_NEUTRAL);
     return false;
@@ -446,9 +517,6 @@ void OledDisplay::SetTheme(Theme* theme) {
 
 void OledDisplay::SetPowerSaveMode(bool on) {
     if (panel_) {
-        // NVS key names are limited to 15 characters (NVS_KEY_NAME_MAX_SIZE
-        // includes the null terminator), so keep the key on a constant that
-        // refuses to compile if it ever outgrows the limit.
         static constexpr char kPowerSaveDisplayOffKey[] = "ps_display_off";
         static_assert(sizeof(kPowerSaveDisplayOffKey) <= NVS_KEY_NAME_MAX_SIZE,
                       "NVS key name must fit in 15 characters");
@@ -459,3 +527,4 @@ void OledDisplay::SetPowerSaveMode(bool on) {
     }
     LvglDisplay::SetPowerSaveMode(on);
 }
+

@@ -9,6 +9,7 @@
 #include "led/single_led.h"
 #include "display/oled_display.h"
 
+#include <algorithm>
 #include <esp_log.h>
 #include <esp_check.h>
 #include <driver/i2c_master.h>
@@ -40,15 +41,17 @@ private:
     esp_lcd_panel_handle_t panel_ = nullptr;
     Display* display_ = nullptr;
 
-    static esp_err_t sh1106_send_init_cmds(esp_lcd_panel_io_handle_t io, bool mirror_x, bool mirror_y, bool invert) {
+    static esp_err_t sh1106_send_init_cmds(esp_lcd_panel_io_handle_t io, bool mirror_x, bool mirror_y,
+                                            bool invert, bool display_on) {
         const uint8_t clk = 0x80;
         const uint8_t mux = 0x3F;
         const uint8_t off = 0x00;
         const uint8_t dcdc = 0x8B;       // SH1106 internal DC-DC charge pump ON
         const uint8_t com = 0x12;
         const uint8_t contrast = 0x9F;
-        const uint8_t col_low = static_cast<uint8_t>(0x00 | (SH1106_X_OFFSET & 0x0F));
-        const uint8_t col_high = static_cast<uint8_t>(0x10 | ((SH1106_X_OFFSET >> 4) & 0x0F));
+        const int clamped_offset = std::clamp(SH1106_X_OFFSET, 0, 4);
+        const uint8_t col_low = static_cast<uint8_t>(0x00 | (clamped_offset & 0x0F));
+        const uint8_t col_high = static_cast<uint8_t>(0x10 | ((clamped_offset >> 4) & 0x0F));
 
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xAE, nullptr, 0), TAG, "cmd 0xAE failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xD5, &clk, 1), TAG, "cmd 0xD5 failed");
@@ -64,7 +67,9 @@ private:
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, col_low, nullptr, 0), TAG, "col_low failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, col_high, nullptr, 0), TAG, "col_high failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, invert ? 0xA7 : 0xA6, nullptr, 0), TAG, "invert failed");
-        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xAF, nullptr, 0), TAG, "cmd 0xAF failed");
+        if (display_on) {
+            ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xAF, nullptr, 0), TAG, "cmd 0xAF failed");
+        }
         return ESP_OK;
     }
 
@@ -72,14 +77,14 @@ private:
         if (io == nullptr || width <= 0 || pages <= 0) {
             return;
         }
-        uint8_t zero_page[132] = {0};
-        const int col_low_val = SH1106_X_OFFSET & 0x0F;
-        const int col_high_val = (SH1106_X_OFFSET >> 4) & 0x0F;
-        const uint8_t col_low = static_cast<uint8_t>(0x00 | col_low_val);
-        const uint8_t col_high = static_cast<uint8_t>(0x10 | col_high_val);
-        const size_t write_len = static_cast<size_t>(width < 132 ? width : 132);
+        uint8_t zero_page[128] = {0};
+        const int clamped_offset = std::clamp(SH1106_X_OFFSET, 0, 4);
+        const uint8_t col_low = static_cast<uint8_t>(0x00 | (clamped_offset & 0x0F));
+        const uint8_t col_high = static_cast<uint8_t>(0x10 | ((clamped_offset >> 4) & 0x0F));
+        const size_t write_len = static_cast<size_t>(std::min(width, 128));
+        const int clamped_pages = std::min(pages, 8);
 
-        for (int page = 0; page < pages; page++) {
+        for (int page = 0; page < clamped_pages; page++) {
             const uint8_t page_cmd = static_cast<uint8_t>(0xB0 | (page & 0x07));
             esp_lcd_panel_io_tx_param(io, page_cmd, nullptr, 0);
             esp_lcd_panel_io_tx_param(io, col_low, nullptr, 0);
@@ -137,7 +142,9 @@ private:
         ESP_ERROR_CHECK(esp_lcd_panel_set_gap(panel_, SH1106_X_OFFSET, 0));
         ESP_ERROR_CHECK(esp_lcd_panel_mirror(panel_, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y));
 
-        if (sh1106_send_init_cmds(panel_io_, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, SH1106_INVERT_DISPLAY) != ESP_OK) {
+        // Configure SH1106 while OFF, clear GRAM, then turn display ON cleanly
+        if (sh1106_send_init_cmds(panel_io_, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y,
+                                   SH1106_INVERT_DISPLAY, false) != ESP_OK) {
             ESP_LOGE(TAG, "Failed to send SH1106 init commands");
             display_ = new NoDisplay();
             return;
@@ -146,7 +153,8 @@ private:
         sh1106_clear_gram(panel_io_, DISPLAY_WIDTH, pages);
         ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
-        display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
+        display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT,
+                                   DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
 #else
         ESP_LOGE(TAG, "esp_lcd_panel_ssd1306.h not available; using NoDisplay");
         display_ = new NoDisplay();
@@ -162,6 +170,7 @@ private:
             .intr_type = GPIO_INTR_DISABLE
         };
         ESP_ERROR_CHECK(gpio_config(&io_conf));
+        gpio_set_level(BUILTIN_LED_GPIO, 0);
 
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();

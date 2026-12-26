@@ -28,6 +28,14 @@
 #define OLED_SH1106_PX_HEADER_BYTES 8
 #endif
 
+#ifndef OLED_SH1106_I1_LSB_FIRST
+#define OLED_SH1106_I1_LSB_FIRST 0
+#endif
+
+#ifndef OLED_SH1106_INVERT_PIXELS
+#define OLED_SH1106_INVERT_PIXELS 0
+#endif
+
 LV_FONT_DECLARE(BUILTIN_TEXT_FONT);
 LV_FONT_DECLARE(BUILTIN_ICON_FONT);
 LV_FONT_DECLARE(font_material_symbols_30_1);
@@ -65,7 +73,15 @@ static void sh1106_write_page(esp_lcd_panel_io_handle_t io, int page, int col_st
 #if OLED_SH1106_DIRECT_FLUSH
 static inline bool read_i1_pixel(const uint8_t* src, int stride, int x, int y) {
     const uint8_t byte = src[y * stride + (x >> 3)];
-    return ((byte >> (7 - (x & 7))) & 0x01) != 0;
+#if OLED_SH1106_I1_LSB_FIRST
+    bool on = ((byte >> (x & 7)) & 0x01) != 0;
+#else
+    bool on = ((byte >> (7 - (x & 7))) & 0x01) != 0;
+#endif
+#if OLED_SH1106_INVERT_PIXELS
+    on = !on;
+#endif
+    return on;
 }
 
 static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
@@ -90,9 +106,8 @@ static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint
     const int area_h = y2 - y1 + 1;
     const int stride = (area_w + 7) / 8;
 
-    // Auto-detect if px_map starts with LVGL I1 8-byte palette header (0x00,0x00,0x00,0x00,0xFF,0xFF,0xFF,0xFF)
     const uint8_t* src = px_map;
-#if OLED_SH1106_PX_HEADER_BYTES > 0
+#if OLED_SH1106_PX_HEADER_BYTES >= 8
     if (px_map[0] == 0x00 && px_map[1] == 0x00 && px_map[2] == 0x00 && px_map[3] == 0x00 &&
         px_map[4] == 0xFF && px_map[5] == 0xFF && px_map[6] == 0xFF && px_map[7] == 0xFF) {
         src = px_map + 8;

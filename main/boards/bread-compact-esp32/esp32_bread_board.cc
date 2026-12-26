@@ -19,8 +19,6 @@
 class CompactWifiBoard : public WifiBoard {
 private:
     Button boot_button_;
-    Button touch_button_;
-    Button asr_button_;
 
     i2c_master_bus_handle_t display_i2c_bus_;
     esp_lcd_panel_io_handle_t panel_io_ = nullptr;
@@ -91,7 +89,6 @@ private:
     }
 
     void InitializeButtons() {
-        
         // 配置 GPIO
         gpio_config_t io_conf = {
             .pin_bit_mask = 1ULL << BUILTIN_LED_GPIO,  // 设置需要配置的 GPIO 引脚
@@ -111,20 +108,6 @@ private:
             gpio_set_level(BUILTIN_LED_GPIO, 1);
             app.ToggleChatState();
         });
-
-        asr_button_.OnClick([this]() {
-            std::string wake_word="你好小智";
-            Application::GetInstance().WakeWordInvoke(wake_word);
-        });
-
-        touch_button_.OnPressDown([this]() {
-            gpio_set_level(BUILTIN_LED_GPIO, 1);
-            Application::GetInstance().StartListening();
-        });
-        touch_button_.OnPressUp([this]() {
-            gpio_set_level(BUILTIN_LED_GPIO, 0);
-            Application::GetInstance().StopListening();
-        });
     }
 
     // 物联网初始化，添加对 AI 可见设备
@@ -133,16 +116,14 @@ private:
     }
 
 public:
-    CompactWifiBoard() : WifiBoard(), boot_button_(BOOT_BUTTON_GPIO), touch_button_(TOUCH_BUTTON_GPIO), asr_button_(ASR_BUTTON_GPIO)
-    {
+    CompactWifiBoard() : WifiBoard(), boot_button_(BOOT_BUTTON_GPIO) {
         InitializeDisplayI2c();
         InitializeSsd1306Display();
         InitializeButtons();
         InitializeTools();
     }
 
-    virtual AudioCodec* GetAudioCodec() override 
-    {
+    virtual AudioCodec* GetAudioCodec() override {
 #ifdef AUDIO_I2S_METHOD_SIMPLEX
         static NoAudioCodecSimplex audio_codec(AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
             AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK, AUDIO_I2S_SPK_GPIO_DOUT, AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_WS, AUDIO_I2S_MIC_GPIO_DIN);
@@ -156,7 +137,6 @@ public:
     virtual Display* GetDisplay() override {
         return display_;
     }
-
 };
 
 DECLARE_BOARD(CompactWifiBoard);

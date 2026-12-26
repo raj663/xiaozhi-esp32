@@ -68,17 +68,23 @@ private:
         return ESP_OK;
     }
 
-    static void sh1106_clear_gram(esp_lcd_panel_io_handle_t io) {
-        uint8_t zero_page[128] = {0};
-        const uint8_t col_low = static_cast<uint8_t>(0x00 | (SH1106_X_OFFSET & 0x0F));
-        const uint8_t col_high = static_cast<uint8_t>(0x10 | ((SH1106_X_OFFSET >> 4) & 0x0F));
+    static void sh1106_clear_gram(esp_lcd_panel_io_handle_t io, int width, int pages) {
+        if (io == nullptr || width <= 0 || pages <= 0) {
+            return;
+        }
+        uint8_t zero_page[132] = {0};
+        const int col_low_val = SH1106_X_OFFSET & 0x0F;
+        const int col_high_val = (SH1106_X_OFFSET >> 4) & 0x0F;
+        const uint8_t col_low = static_cast<uint8_t>(0x00 | col_low_val);
+        const uint8_t col_high = static_cast<uint8_t>(0x10 | col_high_val);
+        const size_t write_len = static_cast<size_t>(width < 132 ? width : 132);
 
-        for (uint8_t page = 0; page < 8; page++) {
-            const uint8_t page_cmd = static_cast<uint8_t>(0xB0 | page);
+        for (int page = 0; page < pages; page++) {
+            const uint8_t page_cmd = static_cast<uint8_t>(0xB0 | (page & 0x07));
             esp_lcd_panel_io_tx_param(io, page_cmd, nullptr, 0);
             esp_lcd_panel_io_tx_param(io, col_low, nullptr, 0);
             esp_lcd_panel_io_tx_param(io, col_high, nullptr, 0);
-            esp_lcd_panel_io_tx_color(io, -1, zero_page, sizeof(zero_page));
+            esp_lcd_panel_io_tx_color(io, -1, zero_page, write_len);
         }
     }
 
@@ -136,7 +142,8 @@ private:
             display_ = new NoDisplay();
             return;
         }
-        sh1106_clear_gram(panel_io_);
+        const int pages = (DISPLAY_HEIGHT > 0) ? (DISPLAY_HEIGHT / 8) : 8;
+        sh1106_clear_gram(panel_io_, DISPLAY_WIDTH, pages);
         ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
@@ -154,7 +161,7 @@ private:
             .pull_down_en = GPIO_PULLDOWN_DISABLE,
             .intr_type = GPIO_INTR_DISABLE
         };
-        gpio_config(&io_conf);
+        ESP_ERROR_CHECK(gpio_config(&io_conf));
 
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();

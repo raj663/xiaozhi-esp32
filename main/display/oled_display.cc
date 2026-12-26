@@ -28,8 +28,9 @@
 #define OLED_SH1106_PX_HEADER_BYTES 8
 #endif
 
+// LVGL v9 I1 is MSB-first per byte by default
 #ifndef OLED_SH1106_I1_LSB_FIRST
-#define OLED_SH1106_I1_LSB_FIRST 1
+#define OLED_SH1106_I1_LSB_FIRST 0
 #endif
 
 #ifndef OLED_SH1106_INVERT_PIXELS
@@ -127,7 +128,8 @@ static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint
     const int full_stride = (width + 7) / 8;
     const bool full_width_area = (x1 == 0 && area_w == width);
     const int use_stride = full_width_area ? full_stride : stride;
-    const size_t raw_bytes = static_cast<size_t>(use_stride) * static_cast<size_t>(area_h);
+    const size_t expected_pixel_bytes =
+        static_cast<size_t>(use_stride) * static_cast<size_t>(area_h);
 
     static bool logged = false;
     if (!logged) {
@@ -139,13 +141,13 @@ static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint
     }
 
     const uint8_t* src = px_map;
-    size_t src_size = raw_bytes;
+    size_t src_size = expected_pixel_bytes;
 #if OLED_SH1106_PX_HEADER_BYTES >= 8
-    if (raw_bytes > 16 &&
+    // Skip 8-byte palette/header only when buffer has explicit LVGL header signature
+    if (expected_pixel_bytes > 16 &&
         px_map[0] == 0x00 && px_map[1] == 0x00 && px_map[2] == 0x00 && px_map[3] == 0x00 &&
         px_map[4] == 0xFF && px_map[5] == 0xFF && px_map[6] == 0xFF && px_map[7] == 0xFF) {
         src = px_map + 8;
-        src_size = raw_bytes - 8;
     }
 #endif
 

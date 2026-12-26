@@ -28,7 +28,7 @@
 #endif
 
 #ifndef SH1106_INVERT_DISPLAY
-#define SH1106_INVERT_DISPLAY false
+#define SH1106_INVERT_DISPLAY true
 #endif
 
 class CompactWifiBoard : public WifiBoard {

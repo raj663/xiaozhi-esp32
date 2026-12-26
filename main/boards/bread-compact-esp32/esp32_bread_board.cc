@@ -70,7 +70,7 @@ private:
         const uint8_t col_high = static_cast<uint8_t>(0x10 | ((SH1106_X_OFFSET >> 4) & 0x0F));
 
         for (uint8_t page = 0; page < 8; page++) {
-            uint8_t page_cmd = static_cast<uint8_t>(0xB0 | page);
+            const uint8_t page_cmd = static_cast<uint8_t>(0xB0 | page);
             esp_lcd_panel_io_tx_param(io, page_cmd, nullptr, 0);
             esp_lcd_panel_io_tx_param(io, col_low, nullptr, 0);
             esp_lcd_panel_io_tx_param(io, col_high, nullptr, 0);
@@ -114,7 +114,7 @@ private:
 
 #if HAS_ESP_LCD_SSD1306
         esp_lcd_panel_dev_config_t panel_config = {};
-        panel_config.reset_gpio_num = static_cast<gpio_num_t>(-1);
+        panel_config.reset_gpio_num = GPIO_NUM_NC;
         panel_config.bits_per_pixel = 1;
 
         ESP_ERROR_CHECK(esp_lcd_new_panel_ssd1306(panel_io_, &panel_config, &panel_));
@@ -191,5 +191,3 @@ public:
 };
 
 DECLARE_BOARD(CompactWifiBoard);
-
-

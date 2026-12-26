@@ -9,11 +9,16 @@
 #include "led/single_led.h"
 #include "display/oled_display.h"
 
-#include <unordered_map>
 #include <esp_log.h>
 #include <driver/i2c_master.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
+#if __has_include("esp_lcd_panel_ssd1306.h")
+#include "esp_lcd_panel_ssd1306.h"
+#define HAS_ESP_LCD_SSD1306 1
+#else
+#define HAS_ESP_LCD_SSD1306 0
+#endif
 
 #define TAG "ESP32-MarsbearSupport"
 
@@ -30,26 +35,6 @@ private:
     esp_lcd_panel_handle_t panel_ = nullptr;
     Display* display_ = nullptr;
 
-    struct Sh1106Panel {
-        esp_lcd_panel_t base;
-        esp_lcd_panel_io_handle_t io;
-        uint8_t x_offset;
-        bool mirror_x;
-        bool mirror_y;
-        bool invert;
-    };
-
-    static std::unordered_map<esp_lcd_panel_t*, Sh1106Panel*>& sh1106_registry() {
-        static std::unordered_map<esp_lcd_panel_t*, Sh1106Panel*> map;
-        return map;
-    }
-
-    static Sh1106Panel* sh1106_get(esp_lcd_panel_t* panel) {
-        auto& map = sh1106_registry();
-        auto it = map.find(panel);
-        return (it != map.end()) ? it->second : nullptr;
-    }
-
     static esp_err_t sh1106_send_init_cmds(esp_lcd_panel_io_handle_t io, bool mirror_x, bool mirror_y, bool invert) {
         uint8_t clk = 0x80;
         uint8_t mux = 0x3F;
@@ -57,107 +42,23 @@ private:
         uint8_t dcdc = 0x8B;
         uint8_t com = 0x12;
         uint8_t contrast = 0x9F;
+        uint8_t col_low = static_cast<uint8_t>(0x00 | (SH1106_X_OFFSET & 0x0F));
+        uint8_t col_high = static_cast<uint8_t>(0x10 | ((SH1106_X_OFFSET >> 4) & 0x0F));
 
-        esp_lcd_panel_io_tx_param(io, 0xAE, nullptr, 0);               // Display OFF
-        esp_lcd_panel_io_tx_param(io, 0xD5, &clk, 1);                  // Clock divide
-        esp_lcd_panel_io_tx_param(io, 0xA8, &mux, 1);                  // Multiplex 1/64
-        esp_lcd_panel_io_tx_param(io, 0xD3, &off, 1);                  // Display offset
-        esp_lcd_panel_io_tx_param(io, 0x40, nullptr, 0);               // Start line 0
-        esp_lcd_panel_io_tx_param(io, 0xAD, &dcdc, 1);                 // SH1106 DC-DC ON
-        esp_lcd_panel_io_tx_param(io, mirror_x ? 0xA0 : 0xA1, nullptr, 0);
-        esp_lcd_panel_io_tx_param(io, mirror_y ? 0xC0 : 0xC8, nullptr, 0);
-        esp_lcd_panel_io_tx_param(io, 0xDA, &com, 1);                  // COM pins
-        esp_lcd_panel_io_tx_param(io, 0x81, &contrast, 1);             // Contrast
-        esp_lcd_panel_io_tx_param(io, invert ? 0xA7 : 0xA6, nullptr, 0);
-        return ESP_OK;
-    }
-
-    static esp_err_t sh1106_reset(esp_lcd_panel_t* panel) {
-        auto* p = sh1106_get(panel);
-        if (!p) return ESP_ERR_INVALID_ARG;
-        return esp_lcd_panel_io_tx_param(p->io, 0xAE, nullptr, 0);
-    }
-
-    static esp_err_t sh1106_init(esp_lcd_panel_t* panel) {
-        auto* p = sh1106_get(panel);
-        if (!p) return ESP_ERR_INVALID_ARG;
-        return sh1106_send_init_cmds(p->io, p->mirror_x, p->mirror_y, p->invert);
-    }
-
-    static esp_err_t sh1106_draw_bitmap(esp_lcd_panel_t* panel, int x_start, int y_start, int x_end, int y_end, const void* color_data) {
-        auto* p = sh1106_get(panel);
-        if (!p) return ESP_ERR_INVALID_ARG;
-        const uint8_t* data = static_cast<const uint8_t*>(color_data);
-        int width = x_end - x_start;
-        if (width <= 0 || data == nullptr) {
-            return ESP_OK;
-        }
-
-        int page_start = y_start / 8;
-        int page_end = (y_end - 1) / 8;
-
-        for (int page = page_start; page <= page_end; page++) {
-            uint8_t col = static_cast<uint8_t>(x_start + p->x_offset);
-            uint8_t page_cmd = static_cast<uint8_t>(0xB0 | (page & 0x07));
-            uint8_t col_low = static_cast<uint8_t>(0x00 | (col & 0x0F));
-            uint8_t col_high = static_cast<uint8_t>(0x10 | ((col >> 4) & 0x0F));
-
-            esp_lcd_panel_io_tx_param(p->io, page_cmd, nullptr, 0);
-            esp_lcd_panel_io_tx_param(p->io, col_low, nullptr, 0);
-            esp_lcd_panel_io_tx_param(p->io, col_high, nullptr, 0);
-
-            const uint8_t* page_ptr = data + (page - page_start) * width;
-            esp_lcd_panel_io_tx_color(p->io, -1, page_ptr, width);
-        }
-        return ESP_OK;
-    }
-
-    static esp_err_t sh1106_disp_on_off(esp_lcd_panel_t* panel, bool on_off) {
-        auto* p = sh1106_get(panel);
-        if (!p) return ESP_ERR_INVALID_ARG;
-        uint8_t cmd = on_off ? 0xAF : 0xAE;
-        return esp_lcd_panel_io_tx_param(p->io, cmd, nullptr, 0);
-    }
-
-    static esp_err_t sh1106_invert_color(esp_lcd_panel_t* panel, bool invert_color_data) {
-        auto* p = sh1106_get(panel);
-        if (!p) return ESP_ERR_INVALID_ARG;
-        p->invert = invert_color_data;
-        return esp_lcd_panel_io_tx_param(p->io, invert_color_data ? 0xA7 : 0xA6, nullptr, 0);
-    }
-
-    static esp_err_t sh1106_mirror(esp_lcd_panel_t* panel, bool mirror_x, bool mirror_y) {
-        auto* p = sh1106_get(panel);
-        if (!p) return ESP_ERR_INVALID_ARG;
-        p->mirror_x = mirror_x;
-        p->mirror_y = mirror_y;
-        esp_lcd_panel_io_tx_param(p->io, mirror_x ? 0xA0 : 0xA1, nullptr, 0);
-        esp_lcd_panel_io_tx_param(p->io, mirror_y ? 0xC0 : 0xC8, nullptr, 0);
-        return ESP_OK;
-    }
-
-    static esp_err_t sh1106_swap_xy(esp_lcd_panel_t* panel, bool swap_axes) {
-        (void)panel;
-        (void)swap_axes;
-        return ESP_OK;
-    }
-
-    static esp_err_t sh1106_set_gap(esp_lcd_panel_t* panel, int x_gap, int y_gap) {
-        auto* p = sh1106_get(panel);
-        if (!p) return ESP_ERR_INVALID_ARG;
-        (void)y_gap;
-        p->x_offset = static_cast<uint8_t>(x_gap);
-        return ESP_OK;
-    }
-
-    static esp_err_t sh1106_del(esp_lcd_panel_t* panel) {
-        auto& map = sh1106_registry();
-        auto it = map.find(panel);
-        if (it != map.end()) {
-            Sh1106Panel* p = it->second;
-            map.erase(it);
-            delete p;
-        }
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xAE, nullptr, 0), TAG, "cmd 0xAE failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xD5, &clk, 1), TAG, "cmd 0xD5 failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xA8, &mux, 1), TAG, "cmd 0xA8 failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xD3, &off, 1), TAG, "cmd 0xD3 failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0x40, nullptr, 0), TAG, "cmd 0x40 failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xAD, &dcdc, 1), TAG, "cmd 0xAD failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, mirror_x ? 0xA0 : 0xA1, nullptr, 0), TAG, "mirror_x failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, mirror_y ? 0xC0 : 0xC8, nullptr, 0), TAG, "mirror_y failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xDA, &com, 1), TAG, "cmd 0xDA failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0x81, &contrast, 1), TAG, "contrast failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, col_low, nullptr, 0), TAG, "col_low failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, col_high, nullptr, 0), TAG, "col_high failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, invert ? 0xA7 : 0xA6, nullptr, 0), TAG, "invert failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xAF, nullptr, 0), TAG, "cmd 0xAF failed");
         return ESP_OK;
     }
 
@@ -195,36 +96,34 @@ private:
 
         ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(display_i2c_bus_, &io_config, &panel_io_));
 
-        Sh1106Panel* sh = new Sh1106Panel();
-        sh->io = panel_io_;
-        sh->x_offset = SH1106_X_OFFSET;
-        sh->mirror_x = DISPLAY_MIRROR_X;
-        sh->mirror_y = DISPLAY_MIRROR_Y;
-        sh->invert = false;
-
-        sh->base.reset = sh1106_reset;
-        sh->base.init = sh1106_init;
-        sh->base.draw_bitmap = sh1106_draw_bitmap;
-        sh->base.disp_on_off = sh1106_disp_on_off;
-        sh->base.invert_color = sh1106_invert_color;
-        sh->base.mirror = sh1106_mirror;
-        sh->base.swap_xy = sh1106_swap_xy;
-        sh->base.set_gap = sh1106_set_gap;
-        sh->base.del = sh1106_del;
-
-        panel_ = &sh->base;
-        sh1106_registry()[panel_] = sh;
-
+#if HAS_ESP_LCD_SSD1306
+        esp_lcd_panel_dev_config_t panel_config = {
+            .reset_gpio_num = -1,
+            .bits_per_pixel = 1,
+        };
+        ESP_ERROR_CHECK(esp_lcd_new_panel_ssd1306(panel_io_, &panel_config, &panel_));
         ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_));
         if (esp_lcd_panel_init(panel_) != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to initialize SH1106 display");
+            ESP_LOGE(TAG, "Failed to initialize panel");
+            display_ = new NoDisplay();
+            return;
+        }
+        ESP_ERROR_CHECK(esp_lcd_panel_set_gap(panel_, SH1106_X_OFFSET, 0));
+        ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
+#endif
+
+        if (sh1106_send_init_cmds(panel_io_, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, false) != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to send SH1106 init commands");
             display_ = new NoDisplay();
             return;
         }
 
-        ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
-
+#if HAS_ESP_LCD_SSD1306
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
+#else
+        ESP_LOGE(TAG, "esp_lcd_panel_ssd1306.h not available; using NoDisplay");
+        display_ = new NoDisplay();
+#endif
     }
 
     void InitializeButtons() {

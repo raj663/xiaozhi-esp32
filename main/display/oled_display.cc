@@ -29,7 +29,7 @@
 #endif
 
 #ifndef OLED_SH1106_I1_LSB_FIRST
-#define OLED_SH1106_I1_LSB_FIRST 1
+#define OLED_SH1106_I1_LSB_FIRST 0
 #endif
 
 #ifndef OLED_SH1106_INVERT_PIXELS
@@ -108,7 +108,22 @@ static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint
 
     const int area_w = x2 - x1 + 1;
     const int area_h = y2 - y1 + 1;
-    const int stride = (area_w + 7) / 8;
+
+    lv_color_format_t cf = (disp != nullptr) ? lv_display_get_color_format(disp)
+                                             : LV_COLOR_FORMAT_I1;
+    int stride = lv_draw_buf_width_to_stride(static_cast<uint32_t>(area_w), cf);
+    if (stride <= 0) {
+        stride = (area_w + 7) / 8;
+    }
+
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        ESP_LOGI(TAG, "disp cf=%d stride=%d area=(%d,%d)-(%d,%d) px=%02X %02X %02X %02X %02X %02X %02X %02X",
+                 static_cast<int>(cf), stride, x1, y1, x2, y2,
+                 px_map[0], px_map[1], px_map[2], px_map[3],
+                 px_map[4], px_map[5], px_map[6], px_map[7]);
+    }
 
     const uint8_t* src = px_map;
 #if OLED_SH1106_PX_HEADER_BYTES >= 8

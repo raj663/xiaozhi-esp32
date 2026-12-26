@@ -28,8 +28,9 @@
 #define SH1106_X_OFFSET 2
 #endif
 
+// Keep false so it matches OLED_SH1106_INVERT_PIXELS=0 without double-inversion
 #ifndef SH1106_INVERT_DISPLAY
-#define SH1106_INVERT_DISPLAY true
+#define SH1106_INVERT_DISPLAY false
 #endif
 
 class CompactWifiBoard : public WifiBoard {
@@ -41,6 +42,10 @@ private:
     esp_lcd_panel_handle_t panel_ = nullptr;
     Display* display_ = nullptr;
 
+    static int clamped_x_offset() {
+        return std::clamp(SH1106_X_OFFSET, 0, 4);
+    }
+
     static esp_err_t sh1106_send_init_cmds(esp_lcd_panel_io_handle_t io, bool mirror_x, bool mirror_y,
                                             bool invert, bool display_on) {
         const uint8_t clk = 0x80;
@@ -49,9 +54,9 @@ private:
         const uint8_t dcdc = 0x8B;       // SH1106 internal DC-DC charge pump ON
         const uint8_t com = 0x12;
         const uint8_t contrast = 0x9F;
-        const int clamped_offset = std::clamp(SH1106_X_OFFSET, 0, 4);
-        const uint8_t col_low = static_cast<uint8_t>(0x00 | (clamped_offset & 0x0F));
-        const uint8_t col_high = static_cast<uint8_t>(0x10 | ((clamped_offset >> 4) & 0x0F));
+        const int offset = clamped_x_offset();
+        const uint8_t col_low = static_cast<uint8_t>(0x00 | (offset & 0x0F));
+        const uint8_t col_high = static_cast<uint8_t>(0x10 | ((offset >> 4) & 0x0F));
 
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xAE, nullptr, 0), TAG, "cmd 0xAE failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, 0xD5, &clk, 1), TAG, "cmd 0xD5 failed");
@@ -78,9 +83,9 @@ private:
             return;
         }
         uint8_t zero_page[128] = {0};
-        const int clamped_offset = std::clamp(SH1106_X_OFFSET, 0, 4);
-        const uint8_t col_low = static_cast<uint8_t>(0x00 | (clamped_offset & 0x0F));
-        const uint8_t col_high = static_cast<uint8_t>(0x10 | ((clamped_offset >> 4) & 0x0F));
+        const int offset = clamped_x_offset();
+        const uint8_t col_low = static_cast<uint8_t>(0x00 | (offset & 0x0F));
+        const uint8_t col_high = static_cast<uint8_t>(0x10 | ((offset >> 4) & 0x0F));
         const size_t write_len = static_cast<size_t>(std::min(width, 128));
         const int clamped_pages = std::min(pages, 8);
 
@@ -139,7 +144,7 @@ private:
             display_ = new NoDisplay();
             return;
         }
-        ESP_ERROR_CHECK(esp_lcd_panel_set_gap(panel_, SH1106_X_OFFSET, 0));
+        ESP_ERROR_CHECK(esp_lcd_panel_set_gap(panel_, clamped_x_offset(), 0));
         ESP_ERROR_CHECK(esp_lcd_panel_mirror(panel_, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y));
 
         // Configure SH1106 while OFF, clear GRAM, then turn display ON cleanly
@@ -153,6 +158,9 @@ private:
         sh1106_clear_gram(panel_io_, DISPLAY_WIDTH, pages);
         ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
+        ESP_LOGI(TAG, "Creating OledDisplay %dx%d offset=%d mirror=(%d,%d)",
+                 DISPLAY_WIDTH, DISPLAY_HEIGHT, clamped_x_offset(),
+                 DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT,
                                    DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
 #else

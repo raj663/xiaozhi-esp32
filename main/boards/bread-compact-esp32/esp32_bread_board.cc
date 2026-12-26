@@ -28,7 +28,7 @@
 #endif
 
 #ifndef SH1106_INVERT_DISPLAY
-#define SH1106_INVERT_DISPLAY true
+#define SH1106_INVERT_DISPLAY false
 #endif
 
 class CompactWifiBoard : public WifiBoard {
@@ -86,7 +86,7 @@ private:
         i2c_master_bus_config_t bus_config = {
             .i2c_port = (i2c_port_t)0,
             .sda_io_num = DISPLAY_SDA_PIN,
-            .scl_io_num = DISPLAY_SCL_PIN,
+            .scl_num = DISPLAY_SCL_PIN,
             .clk_source = I2C_CLK_SRC_DEFAULT,
             .glitch_ignore_cnt = 7,
             .intr_priority = 0,

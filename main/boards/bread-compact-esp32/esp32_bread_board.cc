@@ -10,6 +10,7 @@
 #include "display/oled_display.h"
 
 #include <esp_log.h>
+#include <esp_check.h>
 #include <driver/i2c_master.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
@@ -97,10 +98,10 @@ private:
         ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(display_i2c_bus_, &io_config, &panel_io_));
 
 #if HAS_ESP_LCD_SSD1306
-        esp_lcd_panel_dev_config_t panel_config = {
-            .reset_gpio_num = -1,
-            .bits_per_pixel = 1,
-        };
+        esp_lcd_panel_dev_config_t panel_config = {};
+        panel_config.reset_gpio_num = static_cast<gpio_num_t>(-1);
+        panel_config.bits_per_pixel = 1;
+
         ESP_ERROR_CHECK(esp_lcd_new_panel_ssd1306(panel_io_, &panel_config, &panel_));
         ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_));
         if (esp_lcd_panel_init(panel_) != ESP_OK) {
@@ -110,7 +111,6 @@ private:
         }
         ESP_ERROR_CHECK(esp_lcd_panel_set_gap(panel_, SH1106_X_OFFSET, 0));
         ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
-#endif
 
         if (sh1106_send_init_cmds(panel_io_, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, false) != ESP_OK) {
             ESP_LOGE(TAG, "Failed to send SH1106 init commands");
@@ -118,7 +118,6 @@ private:
             return;
         }
 
-#if HAS_ESP_LCD_SSD1306
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
 #else
         ESP_LOGE(TAG, "esp_lcd_panel_ssd1306.h not available; using NoDisplay");
@@ -176,3 +175,4 @@ public:
 };
 
 DECLARE_BOARD(CompactWifiBoard);
+

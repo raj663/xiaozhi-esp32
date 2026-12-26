@@ -59,7 +59,7 @@ static void sh1106_write_page(esp_lcd_panel_io_handle_t io, int page, int col_st
     if (io == nullptr || data == nullptr || len == 0) {
         return;
     }
-    const int col = col_start + g_sh1106_ctx.x_offset;
+    const int col = std::max(0, col_start + g_sh1106_ctx.x_offset);
     const uint8_t page_cmd = static_cast<uint8_t>(0xB0 | (page & 0x07));
     const uint8_t col_low = static_cast<uint8_t>(0x00 | (col & 0x0F));
     const uint8_t col_high = static_cast<uint8_t>(0x10 | ((col >> 4) & 0x0F));
@@ -71,8 +71,16 @@ static void sh1106_write_page(esp_lcd_panel_io_handle_t io, int page, int col_st
 }
 
 #if OLED_SH1106_DIRECT_FLUSH
-static inline bool read_i1_pixel(const uint8_t* src, int stride, int x, int y) {
-    const uint8_t byte = src[y * stride + (x >> 3)];
+static inline bool read_i1_pixel(const uint8_t* src, size_t src_size, int stride, int x, int y) {
+    if (src == nullptr || stride <= 0 || x < 0 || y < 0) {
+        return false;
+    }
+    const size_t idx = static_cast<size_t>(y) * static_cast<size_t>(stride) +
+                       static_cast<size_t>(x >> 3);
+    if (idx >= src_size) {
+        return false;
+    }
+    const uint8_t byte = src[idx];
 #if OLED_SH1106_I1_LSB_FIRST
     bool on = ((byte >> (x & 7)) & 0x01) != 0;
 #else
@@ -92,8 +100,8 @@ static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint
         return;
     }
 
-    const int width = std::min(g_sh1106_ctx.width, 128);
-    const int height = g_sh1106_ctx.height;
+    const int width = std::clamp(g_sh1106_ctx.width, 1, 128);
+    const int height = std::clamp(g_sh1106_ctx.height, 8, 64);
     const int max_page = (height / 8) - 1;
 
     const int x1 = std::max(0, static_cast<int>(area->x1));
@@ -116,22 +124,28 @@ static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint
         stride = (area_w + 7) / 8;
     }
 
+    const int full_stride = (width + 7) / 8;
+    const bool full_width_area = (x1 == 0 && area_w == width);
+    const int use_stride = full_width_area ? full_stride : stride;
+    const size_t raw_bytes = static_cast<size_t>(use_stride) * static_cast<size_t>(area_h);
+
     static bool logged = false;
     if (!logged) {
         logged = true;
         ESP_LOGI(TAG, "disp cf=%d stride=%d area=(%d,%d)-(%d,%d) px=%02X %02X %02X %02X %02X %02X %02X %02X",
-                 static_cast<int>(cf), stride, x1, y1, x2, y2,
+                 static_cast<int>(cf), use_stride, x1, y1, x2, y2,
                  px_map[0], px_map[1], px_map[2], px_map[3],
                  px_map[4], px_map[5], px_map[6], px_map[7]);
     }
 
     const uint8_t* src = px_map;
+    size_t src_size = raw_bytes;
 #if OLED_SH1106_PX_HEADER_BYTES >= 8
-    const size_t expected_raw = static_cast<size_t>(stride) * static_cast<size_t>(area_h);
-    if (expected_raw > 8 &&
+    if (raw_bytes > 16 &&
         px_map[0] == 0x00 && px_map[1] == 0x00 && px_map[2] == 0x00 && px_map[3] == 0x00 &&
         px_map[4] == 0xFF && px_map[5] == 0xFF && px_map[6] == 0xFF && px_map[7] == 0xFF) {
         src = px_map + 8;
+        src_size = raw_bytes - 8;
     }
 #endif
 
@@ -153,12 +167,14 @@ static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint
                 if (local_y >= area_h) {
                     continue;
                 }
-                if (read_i1_pixel(src, stride, dx, local_y)) {
+                if (read_i1_pixel(src, src_size, use_stride, dx, local_y)) {
                     col_bits |= static_cast<uint8_t>(1u << bit);
                 }
             }
             const int dst_x = g_sh1106_ctx.mirror_x ? ((width - 1) - (x1 + dx)) : (x1 + dx);
-            page_buf[dst_x] = col_bits;
+            if (dst_x >= 0 && dst_x < width) {
+                page_buf[dst_x] = col_bits;
+            }
         }
 
         const int out_page = g_sh1106_ctx.mirror_y ? (max_page - page) : page;
@@ -176,27 +192,29 @@ static void heartbeat_scale_anim_cb(void* var, int32_t value) {
     }
 }
 
-static void stop_emotion_pulse(lv_obj_t* obj) {
-    if (obj == nullptr) {
+}  // namespace
+
+void OledDisplay::StopEmotionAnimation() {
+    if (emotion_label_ == nullptr) {
         return;
     }
-    lv_anim_delete(obj, heartbeat_scale_anim_cb);
-    lv_obj_set_style_transform_scale(obj, 256, 0);
+    lv_anim_delete(emotion_label_, heartbeat_scale_anim_cb);
+    lv_obj_set_style_transform_scale(emotion_label_, 256, 0);
 }
 
-static void start_heartbeat_pulse(lv_obj_t* obj, uint32_t period_ms = 760) {
-    if (obj == nullptr) {
+void OledDisplay::StartHeartbeatAnimation(uint32_t period_ms) {
+    if (emotion_label_ == nullptr) {
         return;
     }
-    lv_anim_delete(obj, heartbeat_scale_anim_cb);
-    lv_obj_set_style_transform_pivot_x(obj, lv_pct(50), 0);
-    lv_obj_set_style_transform_pivot_y(obj, lv_pct(50), 0);
+    lv_anim_delete(emotion_label_, heartbeat_scale_anim_cb);
+    lv_obj_set_style_transform_pivot_x(emotion_label_, lv_pct(50), 0);
+    lv_obj_set_style_transform_pivot_y(emotion_label_, lv_pct(50), 0);
 
     lv_anim_t anim;
     lv_anim_init(&anim);
-    lv_anim_set_var(&anim, obj);
+    lv_anim_set_var(&anim, emotion_label_);
     lv_anim_set_exec_cb(&anim, heartbeat_scale_anim_cb);
-    lv_anim_set_values(&anim, 220, 320);
+    lv_anim_set_values(&anim, 232, 300);
     lv_anim_set_duration(&anim, period_ms / 2);
     lv_anim_set_playback_duration(&anim, period_ms / 2);
     lv_anim_set_repeat_count(&anim, LV_ANIM_REPEAT_INFINITE);
@@ -204,11 +222,9 @@ static void start_heartbeat_pulse(lv_obj_t* obj, uint32_t period_ms = 760) {
     lv_anim_start(&anim);
 }
 
-}  // namespace
-
 OledDisplay::OledDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel,
                          int width, int height, bool mirror_x, bool mirror_y)
-    : panel_io_(panel_io), panel_(panel) {
+    : panel_io_(panel_io), panel_(panel), mirror_x_(mirror_x), mirror_y_(mirror_y) {
     width_ = width;
     height_ = height;
 
@@ -296,6 +312,8 @@ void OledDisplay::SetupUI() {
 }
 
 OledDisplay::~OledDisplay() {
+    StopEmotionAnimation();
+
     if (content_ != nullptr) {
         lv_obj_del(content_);
     }
@@ -365,6 +383,7 @@ void OledDisplay::SetChatMessage(const char* role, const char* content) {
 }
 
 void OledDisplay::RemoveChatMessage(const char* role, const char* content) {
+    (void)role;
     DisplayLockGuard lock(this);
     if (chat_message_label_ == nullptr || content == nullptr) {
         return;
@@ -617,13 +636,13 @@ bool OledDisplay::SetEmotion(const char* emotion) {
         lv_obj_set_style_text_font(emotion_label_, emotion_font, 0);
         lv_label_set_text(emotion_label_, utf8);
         if (is_love) {
-            start_heartbeat_pulse(emotion_label_, 760);
+            StartHeartbeatAnimation(760);
         } else {
-            stop_emotion_pulse(emotion_label_);
+            StopEmotionAnimation();
         }
         return true;
     }
-    stop_emotion_pulse(emotion_label_);
+    StopEmotionAnimation();
     lv_obj_set_style_text_font(emotion_label_, lvgl_theme->emoji_font()->font(), 0);
     lv_label_set_text(emotion_label_, NOTO_EMOJI_NEUTRAL);
     return false;

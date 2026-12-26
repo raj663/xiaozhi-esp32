@@ -19,9 +19,9 @@
 #define OLED_SH1106_PX_HEADER_BYTES 8
 #endif
 
-// 0 = MSB-first per byte, 1 = LSB-first per byte (flip only if dots/stripes remain)
+// 1 = LSB-first per byte (matches oled_display.cc fix), 0 = MSB-first per byte
 #ifndef OLED_SH1106_I1_LSB_FIRST
-#define OLED_SH1106_I1_LSB_FIRST 0
+#define OLED_SH1106_I1_LSB_FIRST 1
 #endif
 
 #ifndef OLED_SH1106_INVERT_PIXELS
@@ -70,3 +70,4 @@ public:
 };
 
 #endif  // OLED_DISPLAY_H
+

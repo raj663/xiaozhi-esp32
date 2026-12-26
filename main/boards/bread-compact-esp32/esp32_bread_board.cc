@@ -27,6 +27,10 @@
 #define SH1106_X_OFFSET 2
 #endif
 
+#ifndef SH1106_INVERT_DISPLAY
+#define SH1106_INVERT_DISPLAY true
+#endif
+
 class CompactWifiBoard : public WifiBoard {
 private:
     Button boot_button_;
@@ -125,8 +129,9 @@ private:
             return;
         }
         ESP_ERROR_CHECK(esp_lcd_panel_set_gap(panel_, SH1106_X_OFFSET, 0));
+        ESP_ERROR_CHECK(esp_lcd_panel_mirror(panel_, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y));
 
-        if (sh1106_send_init_cmds(panel_io_, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, false) != ESP_OK) {
+        if (sh1106_send_init_cmds(panel_io_, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, SH1106_INVERT_DISPLAY) != ESP_OK) {
             ESP_LOGE(TAG, "Failed to send SH1106 init commands");
             display_ = new NoDisplay();
             return;
@@ -191,3 +196,4 @@ public:
 };
 
 DECLARE_BOARD(CompactWifiBoard);
+

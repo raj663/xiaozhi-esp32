@@ -11,6 +11,7 @@
 
 #include <esp_log.h>
 #include <driver/i2c_master.h>
+#include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
 
@@ -42,7 +43,7 @@ private:
     }
 
     void InitializeSsd1306Display() {
-        // SSD1306 config
+        // I2C IO config (0x3C)
         esp_lcd_panel_io_i2c_config_t io_config = {
             .dev_addr = 0x3C,
             .scl_speed_hz = 400 * 1000,
@@ -60,7 +61,7 @@ private:
 
         ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(display_i2c_bus_, &io_config, &panel_io_));
 
-        ESP_LOGI(TAG, "Install SSD1306 driver");
+        ESP_LOGI(TAG, "Install SH1106/SSD1306 compatible panel");
         esp_lcd_panel_dev_config_t panel_config = {};
         panel_config.reset_gpio_num = GPIO_NUM_NC;
         panel_config.bits_per_pixel = 1;
@@ -71,9 +72,7 @@ private:
         panel_config.vendor_config = &ssd1306_config;
 
         ESP_ERROR_CHECK(esp_lcd_new_panel_ssd1306(panel_io_, &panel_config, &panel_));
-        ESP_LOGI(TAG, "SSD1306 driver installed");
 
-        // Reset the display
         ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_));
         if (esp_lcd_panel_init(panel_) != ESP_OK) {
             ESP_LOGE(TAG, "Failed to initialize display");
@@ -81,23 +80,44 @@ private:
             return;
         }
 
-        // Set the display to on
-        ESP_LOGI(TAG, "Turning display on");
+        // SH1106 128x64 column-remap & charge-pump tuning
+        uint8_t clk_div = 0x80;
+        uint8_t mux_ratio = 0x3F;
+        uint8_t disp_offset = 0x00;
+        uint8_t dcdc_on = 0x8B;
+        uint8_t com_pins = 0x12;
+        uint8_t contrast = 0x80;
+
+        esp_lcd_panel_io_tx_param(panel_io_, 0xAE, nullptr, 0);          // Display OFF
+        esp_lcd_panel_io_tx_param(panel_io_, 0xD5, &clk_div, 1);        // Clock divide
+        esp_lcd_panel_io_tx_param(panel_io_, 0xA8, &mux_ratio, 1);      // Multiplex 1/64
+        esp_lcd_panel_io_tx_param(panel_io_, 0xD3, &disp_offset, 1);    // Display offset
+        esp_lcd_panel_io_tx_param(panel_io_, 0x40, nullptr, 0);          // Start line 0
+        esp_lcd_panel_io_tx_param(panel_io_, 0xAD, &dcdc_on, 1);        // SH1106 DC-DC ON
+        esp_lcd_panel_io_tx_param(panel_io_, 0xA1, nullptr, 0);          // Segment remap
+        esp_lcd_panel_io_tx_param(panel_io_, 0xC8, nullptr, 0);          // COM scan direction
+        esp_lcd_panel_io_tx_param(panel_io_, 0xDA, &com_pins, 1);       // COM pins
+        esp_lcd_panel_io_tx_param(panel_io_, 0x81, &contrast, 1);       // Contrast
+        esp_lcd_panel_io_tx_param(panel_io_, 0xA6, nullptr, 0);          // Normal (non-inverted)
+        esp_lcd_panel_io_tx_param(panel_io_, 0xAF, nullptr, 0);          // Display ON
+
+        // SH1106 internal 132-col RAM -> 128-col visible gap
+        esp_lcd_panel_set_gap(panel_, 2, 0);
+
         ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
     }
 
     void InitializeButtons() {
-        // 配置 GPIO
         gpio_config_t io_conf = {
-            .pin_bit_mask = 1ULL << BUILTIN_LED_GPIO,  // 设置需要配置的 GPIO 引脚
-            .mode = GPIO_MODE_OUTPUT,           // 设置为输出模式
-            .pull_up_en = GPIO_PULLUP_DISABLE,  // 禁用上拉
-            .pull_down_en = GPIO_PULLDOWN_DISABLE,  // 禁用下拉
-            .intr_type = GPIO_INTR_DISABLE      // 禁用中断
+            .pin_bit_mask = 1ULL << BUILTIN_LED_GPIO,
+            .mode = GPIO_MODE_OUTPUT,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE
         };
-        gpio_config(&io_conf);  // 应用配置
+        gpio_config(&io_conf);
 
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
@@ -110,7 +130,6 @@ private:
         });
     }
 
-    // 物联网初始化，添加对 AI 可见设备
     void InitializeTools() {
         static LampController lamp(LAMP_GPIO);
     }

@@ -41,28 +41,47 @@ jobs:
           set -euo pipefail
           BUILD_DIR="build"
 
+          if [ -f /opt/esp/idf/export.sh ]; then
+            set +u
+            . /opt/esp/idf/export.sh
+            set -u
+          fi
+
           mkdir -p artifact_bins
           cp -f "$BUILD_DIR/bootloader/bootloader.bin" artifact_bins/
           cp -f "$BUILD_DIR/partition_table/partition-table.bin" artifact_bins/
-          cp -f "$BUILD_DIR/ota_data_initial.bin" artifact_bins/
           cp -f "$BUILD_DIR/xiaozhi.bin" artifact_bins/
           cp -f "$BUILD_DIR/generated_assets.bin" artifact_bins/
 
-          ESPTOOL_CMD="esptool.py"
-          if ! command -v esptool.py >/dev/null 2>&1; then
-            ESPTOOL_CMD="python $IDF_PATH/components/esptool_py/esptool/esptool.py"
+          MERGE_ARGS=(
+            0x1000 artifact_bins/bootloader.bin
+            0x8000 artifact_bins/partition-table.bin
+          )
+
+          if [ -f "$BUILD_DIR/ota_data_initial.bin" ]; then
+            cp -f "$BUILD_DIR/ota_data_initial.bin" artifact_bins/
+            MERGE_ARGS+=(0xd000 artifact_bins/ota_data_initial.bin)
           fi
 
-          $ESPTOOL_CMD --chip esp32 merge_bin \
+          MERGE_ARGS+=(
+            0x10000 artifact_bins/xiaozhi.bin
+            0x300000 artifact_bins/generated_assets.bin
+          )
+
+          if command -v esptool.py >/dev/null 2>&1; then
+            ESPTOOL_CMD=(esptool.py)
+          elif [ -n "${IDF_PATH:-}" ] && [ -f "$IDF_PATH/components/esptool_py/esptool/esptool.py" ]; then
+            ESPTOOL_CMD=(python "$IDF_PATH/components/esptool_py/esptool/esptool.py")
+          else
+            ESPTOOL_CMD=(python -m esptool)
+          fi
+
+          "${ESPTOOL_CMD[@]}" --chip esp32 merge_bin \
             -o artifact_bins/factory_sh1106.bin \
             --flash_mode dio \
             --flash_freq 40m \
             --flash_size 4MB \
-            0x1000 artifact_bins/bootloader.bin \
-            0x8000 artifact_bins/partition-table.bin \
-            0xd000 artifact_bins/ota_data_initial.bin \
-            0x10000 artifact_bins/xiaozhi.bin \
-            0x300000 artifact_bins/generated_assets.bin
+            "${MERGE_ARGS[@]}"
 
           ls -lh artifact_bins/
 

@@ -92,10 +92,14 @@ static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint
         return;
     }
 
+    const int width = std::min(g_sh1106_ctx.width, 128);
+    const int height = g_sh1106_ctx.height;
+    const int max_page = (height / 8) - 1;
+
     const int x1 = std::max(0, static_cast<int>(area->x1));
     const int y1 = std::max(0, static_cast<int>(area->y1));
-    const int x2 = std::min(g_sh1106_ctx.width - 1, static_cast<int>(area->x2));
-    const int y2 = std::min(g_sh1106_ctx.height - 1, static_cast<int>(area->y2));
+    const int x2 = std::min(width - 1, static_cast<int>(area->x2));
+    const int y2 = std::min(height - 1, static_cast<int>(area->y2));
 
     if (x1 > x2 || y1 > y2) {
         lv_display_flush_ready(disp);
@@ -108,7 +112,9 @@ static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint
 
     const uint8_t* src = px_map;
 #if OLED_SH1106_PX_HEADER_BYTES >= 8
-    if (px_map[0] == 0x00 && px_map[1] == 0x00 && px_map[2] == 0x00 && px_map[3] == 0x00 &&
+    const size_t expected_raw = static_cast<size_t>(stride) * static_cast<size_t>(area_h);
+    if (expected_raw > 8 &&
+        px_map[0] == 0x00 && px_map[1] == 0x00 && px_map[2] == 0x00 && px_map[3] == 0x00 &&
         px_map[4] == 0xFF && px_map[5] == 0xFF && px_map[6] == 0xFF && px_map[7] == 0xFF) {
         src = px_map + 8;
     }
@@ -121,7 +127,7 @@ static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint
         uint8_t page_buf[128] = {0};
         const int page_y0 = page * 8;
 
-        for (int dx = 0; dx < area_w && (x1 + dx) < 128; dx++) {
+        for (int dx = 0; dx < area_w; dx++) {
             uint8_t col_bits = 0;
             for (int bit = 0; bit < 8; bit++) {
                 const int py = page_y0 + bit;
@@ -136,17 +142,52 @@ static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint
                     col_bits |= static_cast<uint8_t>(1u << bit);
                 }
             }
-            const int dst_x = g_sh1106_ctx.mirror_x ? (127 - (x1 + dx)) : (x1 + dx);
+            const int dst_x = g_sh1106_ctx.mirror_x ? ((width - 1) - (x1 + dx)) : (x1 + dx);
             page_buf[dst_x] = col_bits;
         }
 
-        const int out_page = g_sh1106_ctx.mirror_y ? (7 - page) : page;
-        sh1106_write_page(g_sh1106_ctx.io, out_page, 0, page_buf, 128);
+        const int out_page = g_sh1106_ctx.mirror_y ? (max_page - page) : page;
+        sh1106_write_page(g_sh1106_ctx.io, out_page, 0, page_buf, static_cast<size_t>(width));
     }
 
     lv_display_flush_ready(disp);
 }
 #endif
+
+static void heartbeat_scale_anim_cb(void* var, int32_t value) {
+    auto* obj = static_cast<lv_obj_t*>(var);
+    if (obj != nullptr) {
+        lv_obj_set_style_transform_scale(obj, value, 0);
+    }
+}
+
+static void stop_emotion_pulse(lv_obj_t* obj) {
+    if (obj == nullptr) {
+        return;
+    }
+    lv_anim_delete(obj, heartbeat_scale_anim_cb);
+    lv_obj_set_style_transform_scale(obj, 256, 0);
+}
+
+static void start_heartbeat_pulse(lv_obj_t* obj, uint32_t period_ms = 760) {
+    if (obj == nullptr) {
+        return;
+    }
+    lv_anim_delete(obj, heartbeat_scale_anim_cb);
+    lv_obj_set_style_transform_pivot_x(obj, lv_pct(50), 0);
+    lv_obj_set_style_transform_pivot_y(obj, lv_pct(50), 0);
+
+    lv_anim_t anim;
+    lv_anim_init(&anim);
+    lv_anim_set_var(&anim, obj);
+    lv_anim_set_exec_cb(&anim, heartbeat_scale_anim_cb);
+    lv_anim_set_values(&anim, 220, 320);
+    lv_anim_set_duration(&anim, period_ms / 2);
+    lv_anim_set_playback_duration(&anim, period_ms / 2);
+    lv_anim_set_repeat_count(&anim, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&anim, lv_anim_path_ease_in_out);
+    lv_anim_start(&anim);
+}
 
 }  // namespace
 
@@ -289,14 +330,17 @@ void OledDisplay::SetChatMessage(const char* role, const char* content) {
         return;
     }
 
-    std::string content_str = content;
+    std::string content_str = (content != nullptr) ? content : "";
     std::replace(content_str.begin(), content_str.end(), '\n', ' ');
+    if (role != nullptr && std::strcmp(role, "love") == 0 && !content_str.empty()) {
+        content_str = "♥ " + content_str;
+    }
 
     lv_anim_delete(chat_message_label_, nullptr);
     if (content_right_ == nullptr) {
         lv_label_set_text(chat_message_label_, content_str.c_str());
     } else {
-        if (content == nullptr || content[0] == '\0') {
+        if (content_str.empty()) {
             lv_obj_add_flag(content_right_, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_label_set_text(chat_message_label_, content_str.c_str());
@@ -537,12 +581,19 @@ void OledDisplay::SetupUI_128x32() {
 
 bool OledDisplay::SetEmotion(const char* emotion) {
     auto lvgl_theme = static_cast<LvglTheme*>(current_theme_);
-    const char* utf8 = noto_emoji_get_utf8(emotion);
-    const lv_font_t* emotion_font = lvgl_theme->emoji_font()->font();
+    const char* emotion_name = (emotion != nullptr) ? emotion : "";
+    const bool is_love = (std::strcmp(emotion_name, "love") == 0 ||
+                          std::strcmp(emotion_name, "heart") == 0 ||
+                          std::strcmp(emotion_name, "heartbeat") == 0);
+
+    const char* utf8 = is_love ? "♥" : noto_emoji_get_utf8(emotion_name);
+    const lv_font_t* emotion_font = is_love ? lvgl_theme->text_font()->font()
+                                            : lvgl_theme->emoji_font()->font();
     if (utf8 == nullptr) {
-        utf8 = material_symbols_get_utf8(emotion);
+        utf8 = material_symbols_get_utf8(emotion_name);
         emotion_font = lvgl_theme->large_icon_font()->font();
     }
+
     DisplayLockGuard lock(this);
     if (emotion_label_ == nullptr) {
         return false;
@@ -550,8 +601,14 @@ bool OledDisplay::SetEmotion(const char* emotion) {
     if (utf8 != nullptr) {
         lv_obj_set_style_text_font(emotion_label_, emotion_font, 0);
         lv_label_set_text(emotion_label_, utf8);
+        if (is_love) {
+            start_heartbeat_pulse(emotion_label_, 760);
+        } else {
+            stop_emotion_pulse(emotion_label_);
+        }
         return true;
     }
+    stop_emotion_pulse(emotion_label_);
     lv_obj_set_style_text_font(emotion_label_, lvgl_theme->emoji_font()->font(), 0);
     lv_label_set_text(emotion_label_, NOTO_EMOJI_NEUTRAL);
     return false;

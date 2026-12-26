@@ -20,6 +20,14 @@
 #define SH1106_X_OFFSET 2
 #endif
 
+#ifndef OLED_SH1106_DIRECT_FLUSH
+#define OLED_SH1106_DIRECT_FLUSH 1
+#endif
+
+#ifndef OLED_SH1106_PX_HEADER_BYTES
+#define OLED_SH1106_PX_HEADER_BYTES 8
+#endif
+
 LV_FONT_DECLARE(BUILTIN_TEXT_FONT);
 LV_FONT_DECLARE(BUILTIN_ICON_FONT);
 LV_FONT_DECLARE(font_material_symbols_30_1);
@@ -32,6 +40,8 @@ struct Sh1106FlushCtx {
     int x_offset = SH1106_X_OFFSET;
     int width = 128;
     int height = 64;
+    bool mirror_x = false;
+    bool mirror_y = false;
 };
 
 static Sh1106FlushCtx g_sh1106_ctx;
@@ -52,11 +62,12 @@ static void sh1106_write_page(esp_lcd_panel_io_handle_t io, int page, int col_st
     esp_lcd_panel_io_tx_color(io, -1, data, len);
 }
 
-// Note: In LVGL v9 + esp_lvgl_port monochrome (I1) mode, px_map may include an
-// 8-byte palette header depending on the installed esp_lvgl_port version.
-// Keep this callback disabled unless verified against your esp_lvgl_port version,
-// otherwise use the SSD1306 panel_ path below to avoid stripe/palette artifacts.
-#if defined(OLED_SH1106_DIRECT_FLUSH) && OLED_SH1106_DIRECT_FLUSH
+#if OLED_SH1106_DIRECT_FLUSH
+static inline bool read_i1_pixel(const uint8_t* src, int stride, int x, int y) {
+    const uint8_t byte = src[y * stride + (x >> 3)];
+    return ((byte >> (7 - (x & 7))) & 0x01) != 0;
+}
+
 static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
     if (area == nullptr || px_map == nullptr || g_sh1106_ctx.io == nullptr) {
         if (disp != nullptr) {
@@ -76,22 +87,46 @@ static void sh1106_lvgl_flush_cb(lv_display_t* disp, const lv_area_t* area, uint
     }
 
     const int area_w = x2 - x1 + 1;
+    const int area_h = y2 - y1 + 1;
+    const int stride = (area_w + 7) / 8;
+
+    // Auto-detect if px_map starts with LVGL I1 8-byte palette header (0x00,0x00,0x00,0x00,0xFF,0xFF,0xFF,0xFF)
+    const uint8_t* src = px_map;
+#if OLED_SH1106_PX_HEADER_BYTES > 0
+    if (px_map[0] == 0x00 && px_map[1] == 0x00 && px_map[2] == 0x00 && px_map[3] == 0x00 &&
+        px_map[4] == 0xFF && px_map[5] == 0xFF && px_map[6] == 0xFF && px_map[7] == 0xFF) {
+        src = px_map + 8;
+    }
+#endif
+
     const int page_start = y1 / 8;
     const int page_end = y2 / 8;
 
-    // Skip 8-byte I1 palette header if present in your esp_lvgl_port build.
-    const uint8_t* src = px_map + 8;
-    const int row_stride = (area_w + 7) / 8;
-
     for (int page = page_start; page <= page_end; page++) {
         uint8_t page_buf[128] = {0};
-        const int write_w = std::min(area_w, 128);
-        const int row_idx = page - page_start;
-        if (row_idx < (y2 - y1 + 1)) {
-            const uint8_t* row_ptr = src + row_idx * row_stride;
-            std::memcpy(page_buf, row_ptr, std::min<size_t>(row_stride, sizeof(page_buf)));
+        const int page_y0 = page * 8;
+
+        for (int dx = 0; dx < area_w && (x1 + dx) < 128; dx++) {
+            uint8_t col_bits = 0;
+            for (int bit = 0; bit < 8; bit++) {
+                const int py = page_y0 + bit;
+                if (py < y1 || py > y2) {
+                    continue;
+                }
+                const int local_y = py - y1;
+                if (local_y >= area_h) {
+                    continue;
+                }
+                if (read_i1_pixel(src, stride, dx, local_y)) {
+                    col_bits |= static_cast<uint8_t>(1u << bit);
+                }
+            }
+            const int dst_x = g_sh1106_ctx.mirror_x ? (127 - (x1 + dx)) : (x1 + dx);
+            page_buf[dst_x] = col_bits;
         }
-        sh1106_write_page(g_sh1106_ctx.io, page, x1, page_buf, write_w);
+
+        const int out_page = g_sh1106_ctx.mirror_y ? (7 - page) : page;
+        sh1106_write_page(g_sh1106_ctx.io, out_page, 0, page_buf, 128);
     }
 
     lv_display_flush_ready(disp);
@@ -110,6 +145,8 @@ OledDisplay::OledDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handl
     g_sh1106_ctx.x_offset = SH1106_X_OFFSET;
     g_sh1106_ctx.width = width_;
     g_sh1106_ctx.height = height_;
+    g_sh1106_ctx.mirror_x = mirror_x;
+    g_sh1106_ctx.mirror_y = mirror_y;
 
     auto text_font = std::make_shared<LvglBuiltInFont>(&BUILTIN_TEXT_FONT);
     auto icon_font = std::make_shared<LvglBuiltInFont>(&BUILTIN_ICON_FONT);
@@ -168,7 +205,7 @@ OledDisplay::OledDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handl
         return;
     }
 
-#if defined(OLED_SH1106_DIRECT_FLUSH) && OLED_SH1106_DIRECT_FLUSH
+#if OLED_SH1106_DIRECT_FLUSH
     lv_display_set_flush_cb(display_, sh1106_lvgl_flush_cb);
 #endif
 }
@@ -527,4 +564,3 @@ void OledDisplay::SetPowerSaveMode(bool on) {
     }
     LvglDisplay::SetPowerSaveMode(on);
 }
-

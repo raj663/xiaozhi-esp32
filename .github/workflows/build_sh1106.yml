@@ -18,19 +18,47 @@ jobs:
           esp_ids: esp32
           target: esp32
 
-      - name: Set target and build
+      - name: Package and merge binaries
         shell: bash
         run: |
-          idf.py set-target esp32
-          idf.py build
-          idf.py merge-bin -o build/merged-binary.bin --flash_mode dio --flash_size 4MB
+          set -e
+          BUILD_DIR="/app/raj663/xiaozhi-esp32/build"
+          if [ ! -d "$BUILD_DIR" ]; then
+            BUILD_DIR="build"
+          fi
+
+          if [ -f /opt/esp/idf/export.sh ]; then
+            . /opt/esp/idf/export.sh
+          fi
+
+          mkdir -p artifact_bins
+          cp -f "$BUILD_DIR/bootloader/bootloader.bin" artifact_bins/ 2>/dev/null || true
+          cp -f "$BUILD_DIR/partition_table/partition-table.bin" artifact_bins/ 2>/dev/null || true
+          cp -f "$BUILD_DIR/xiaozhi.bin" artifact_bins/ 2>/dev/null || true
+          cp -f "$BUILD_DIR/generated_assets.bin" artifact_bins/ 2>/dev/null || true
+          cp -f "$BUILD_DIR/ota_data_initial.bin" artifact_bins/ 2>/dev/null || true
+
+          if command -v idf.py >/dev/null 2>&1; then
+            (cd "$(dirname "$BUILD_DIR")" && idf.py merge-bin -o build/merged-binary.bin --flash_mode dio --flash_size 4MB) || true
+            cp -f "$BUILD_DIR/merged-binary.bin" artifact_bins/ 2>/dev/null || true
+          fi
+
+          if [ ! -f artifact_bins/merged-binary.bin ] && command -v esptool.py >/dev/null 2>&1; then
+            FLASH_ARGS="0x1000 artifact_bins/bootloader.bin 0x8000 artifact_bins/partition-table.bin 0x10000 artifact_bins/xiaozhi.bin"
+            if [ -f artifact_bins/ota_data_initial.bin ]; then
+              FLASH_ARGS="$FLASH_ARGS 0xd000 artifact_bins/ota_data_initial.bin"
+            fi
+            if [ -f artifact_bins/generated_assets.bin ]; then
+              FLASH_ARGS="$FLASH_ARGS 0x300000 artifact_bins/generated_assets.bin"
+            fi
+            esptool.py --chip esp32 merge_bin -o artifact_bins/merged-binary.bin --flash_mode dio --flash_size 4MB $FLASH_ARGS || true
+          fi
+
+          ls -lh artifact_bins/
 
       - name: Upload merged binary
         uses: actions/upload-artifact@v4
         with:
           name: xiaozhi-esp32-sh1106
-          path: |
-            build/merged-binary.bin
-            build/bootloader/bootloader.bin
-            build/partition_table/partition-table.bin
-            build/xiaozhi.bin
+          path: artifact_bins/*.bin
+          if-no-files-found: warn

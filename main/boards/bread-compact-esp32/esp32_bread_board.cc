@@ -9,11 +9,11 @@
 #include "led/single_led.h"
 #include "display/oled_display.h"
 
+#include <unordered_map>
 #include <esp_log.h>
 #include <driver/i2c_master.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
-#include <sys/cdefs.h>
 
 #define TAG "ESP32-MarsbearSupport"
 
@@ -39,6 +39,17 @@ private:
         bool invert;
     };
 
+    static std::unordered_map<esp_lcd_panel_t*, Sh1106Panel*>& sh1106_registry() {
+        static std::unordered_map<esp_lcd_panel_t*, Sh1106Panel*> map;
+        return map;
+    }
+
+    static Sh1106Panel* sh1106_get(esp_lcd_panel_t* panel) {
+        auto& map = sh1106_registry();
+        auto it = map.find(panel);
+        return (it != map.end()) ? it->second : nullptr;
+    }
+
     static esp_err_t sh1106_send_init_cmds(esp_lcd_panel_io_handle_t io, bool mirror_x, bool mirror_y, bool invert) {
         uint8_t clk = 0x80;
         uint8_t mux = 0x3F;
@@ -48,32 +59,34 @@ private:
         uint8_t contrast = 0x9F;
 
         esp_lcd_panel_io_tx_param(io, 0xAE, nullptr, 0);               // Display OFF
-        esp_lcd_panel_io_tx_param(io, 0xD5, &clk, 1);             // Clock divide
-        esp_lcd_panel_io_tx_param(io, 0xA8, &mux, 1);             // Multiplex 1/64
-        esp_lcd_panel_io_tx_param(io, 0xD3, &off, 1);             // Display offset
+        esp_lcd_panel_io_tx_param(io, 0xD5, &clk, 1);                  // Clock divide
+        esp_lcd_panel_io_tx_param(io, 0xA8, &mux, 1);                  // Multiplex 1/64
+        esp_lcd_panel_io_tx_param(io, 0xD3, &off, 1);                  // Display offset
         esp_lcd_panel_io_tx_param(io, 0x40, nullptr, 0);               // Start line 0
-        esp_lcd_panel_io_tx_param(io, 0xAD, &dcdc, 1);            // SH1106 DC-DC ON
+        esp_lcd_panel_io_tx_param(io, 0xAD, &dcdc, 1);                 // SH1106 DC-DC ON
         esp_lcd_panel_io_tx_param(io, mirror_x ? 0xA0 : 0xA1, nullptr, 0);
         esp_lcd_panel_io_tx_param(io, mirror_y ? 0xC0 : 0xC8, nullptr, 0);
-        esp_lcd_panel_io_tx_param(io, 0xDA, &com, 1);             // COM pins
-        esp_lcd_panel_io_tx_param(io, 0x81, &contrast, 1);        // Contrast
+        esp_lcd_panel_io_tx_param(io, 0xDA, &com, 1);                  // COM pins
+        esp_lcd_panel_io_tx_param(io, 0x81, &contrast, 1);             // Contrast
         esp_lcd_panel_io_tx_param(io, invert ? 0xA7 : 0xA6, nullptr, 0);
         return ESP_OK;
     }
 
     static esp_err_t sh1106_reset(esp_lcd_panel_t* panel) {
-        auto* p = __containerof(panel, Sh1106Panel, base);
-        esp_lcd_panel_io_tx_param(p->io, 0xAE, nullptr, 0);
-        return ESP_OK;
+        auto* p = sh1106_get(panel);
+        if (!p) return ESP_ERR_INVALID_ARG;
+        return esp_lcd_panel_io_tx_param(p->io, 0xAE, nullptr, 0);
     }
 
     static esp_err_t sh1106_init(esp_lcd_panel_t* panel) {
-        auto* p = __containerof(panel, Sh1106Panel, base);
+        auto* p = sh1106_get(panel);
+        if (!p) return ESP_ERR_INVALID_ARG;
         return sh1106_send_init_cmds(p->io, p->mirror_x, p->mirror_y, p->invert);
     }
 
     static esp_err_t sh1106_draw_bitmap(esp_lcd_panel_t* panel, int x_start, int y_start, int x_end, int y_end, const void* color_data) {
-        auto* p = __containerof(panel, Sh1106Panel, base);
+        auto* p = sh1106_get(panel);
+        if (!p) return ESP_ERR_INVALID_ARG;
         const uint8_t* data = static_cast<const uint8_t*>(color_data);
         int width = x_end - x_start;
         if (width <= 0 || data == nullptr) {
@@ -100,19 +113,22 @@ private:
     }
 
     static esp_err_t sh1106_disp_on_off(esp_lcd_panel_t* panel, bool on_off) {
-        auto* p = __containerof(panel, Sh1106Panel, base);
+        auto* p = sh1106_get(panel);
+        if (!p) return ESP_ERR_INVALID_ARG;
         uint8_t cmd = on_off ? 0xAF : 0xAE;
         return esp_lcd_panel_io_tx_param(p->io, cmd, nullptr, 0);
     }
 
     static esp_err_t sh1106_invert_color(esp_lcd_panel_t* panel, bool invert_color_data) {
-        auto* p = __containerof(panel, Sh1106Panel, base);
+        auto* p = sh1106_get(panel);
+        if (!p) return ESP_ERR_INVALID_ARG;
         p->invert = invert_color_data;
         return esp_lcd_panel_io_tx_param(p->io, invert_color_data ? 0xA7 : 0xA6, nullptr, 0);
     }
 
     static esp_err_t sh1106_mirror(esp_lcd_panel_t* panel, bool mirror_x, bool mirror_y) {
-        auto* p = __containerof(panel, Sh1106Panel, base);
+        auto* p = sh1106_get(panel);
+        if (!p) return ESP_ERR_INVALID_ARG;
         p->mirror_x = mirror_x;
         p->mirror_y = mirror_y;
         esp_lcd_panel_io_tx_param(p->io, mirror_x ? 0xA0 : 0xA1, nullptr, 0);
@@ -127,15 +143,21 @@ private:
     }
 
     static esp_err_t sh1106_set_gap(esp_lcd_panel_t* panel, int x_gap, int y_gap) {
-        auto* p = __containerof(panel, Sh1106Panel, base);
+        auto* p = sh1106_get(panel);
+        if (!p) return ESP_ERR_INVALID_ARG;
         (void)y_gap;
         p->x_offset = static_cast<uint8_t>(x_gap);
         return ESP_OK;
     }
 
     static esp_err_t sh1106_del(esp_lcd_panel_t* panel) {
-        auto* p = __containerof(panel, Sh1106Panel, base);
-        delete p;
+        auto& map = sh1106_registry();
+        auto it = map.find(panel);
+        if (it != map.end()) {
+            Sh1106Panel* p = it->second;
+            map.erase(it);
+            delete p;
+        }
         return ESP_OK;
     }
 
@@ -173,7 +195,7 @@ private:
 
         ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(display_i2c_bus_, &io_config, &panel_io_));
 
-        auto* sh = new Sh1106Panel{};
+        Sh1106Panel* sh = new Sh1106Panel();
         sh->io = panel_io_;
         sh->x_offset = SH1106_X_OFFSET;
         sh->mirror_x = DISPLAY_MIRROR_X;
@@ -191,6 +213,7 @@ private:
         sh->base.del = sh1106_del;
 
         panel_ = &sh->base;
+        sh1106_registry()[panel_] = sh;
 
         ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_));
         if (esp_lcd_panel_init(panel_) != ESP_OK) {
